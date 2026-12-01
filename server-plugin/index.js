@@ -762,7 +762,7 @@ async function init(router) {
 }
 
 /**
- * Allow only http(s) URLs ending in jpg/png, or null.
+ * Allow supported image data URLs or http(s) URLs ending in jpg/png, or null.
  * @param {unknown} value
  * @returns {string|null}
  */
@@ -774,8 +774,8 @@ function sanitizeImageRef(value) {
     if (str.length > 6_000_000) {
         return null;
     }
-    // data:image/png|jpeg URLs from trusted client search results
-    if (/^data:image\/(png|jpeg);base64,[a-z0-9+/=\s]+$/i.test(str)) {
+    // Image data URLs from the validated character-image proxy.
+    if (/^data:image\/(png|jpeg|webp);base64,[a-z0-9+/=\s]+$/i.test(str)) {
         return str.replace(/\s+/g, '');
     }
     if (str.length > 2048) {
