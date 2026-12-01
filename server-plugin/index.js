@@ -8,9 +8,54 @@ const { extractExportZip } = require('./lib/zip');
 const { parseExport, applyChatOverrides } = require('./lib/parse');
 const { buildCharacterClusters, applyMatchOverrides, buildImportPlan } = require('./lib/match');
 const { materializeImportPayloads, stagePayloads } = require('./lib/import');
+const { FlareSolverrClient, FlareSolverrError, normalizeEndpoint } = require('./lib/flaresolverr');
 
 const PLUGIN_ID = 'migration-assistant';
 const MAX_UPLOAD_BYTES = 200 * 1024 * 1024;
+const SEARCH_HOST = 'caibotlist.com';
+const FLARESOLVERR_URL = 'https://github.com/FlareSolverr/FlareSolverr';
+const FLARESOLVERR_MAX_CONSECUTIVE_FAILURES = 3;
+
+const flaresolverr = new FlareSolverrClient();
+
+/**
+ * Direct (non-proxied) search request to the provider.
+ * @param {string} queryString
+ * @param {string} sessionCookie
+ * @returns {Promise<{status: number, body: string}>}
+ */
+function fetchSearchDirect(queryString, sessionCookie) {
+    return new Promise((resolve, reject) => {
+        const request = https.request({
+            hostname: SEARCH_HOST,
+            path: `/api/recovery/search?${queryString}`,
+            method: 'GET',
+            headers: {
+                Cookie: `session=${sessionCookie}`,
+                Accept: 'text/html,application/json',
+            },
+            timeout: 15000,
+        }, (upstream) => {
+            const chunks = [];
+            let size = 0;
+            upstream.on('data', (chunk) => {
+                size += chunk.length;
+                if (size > 2 * 1024 * 1024) {
+                    request.destroy(new Error('Character search response exceeded 2 MB.'));
+                    return;
+                }
+                chunks.push(chunk);
+            });
+            upstream.on('end', () => resolve({
+                status: upstream.statusCode || 502,
+                body: Buffer.concat(chunks).toString('utf8'),
+            }));
+        });
+        request.on('timeout', () => request.destroy(new Error('Character search request timed out.')));
+        request.on('error', reject);
+        request.end();
+    });
+}
 
 /**
  * Bounded JSON body parser that does not depend on a specific Express build.
@@ -206,6 +251,7 @@ async function init(router) {
     let searchUnauthorized = false;
     let searchForbidden = false;
     let searchInFlight = false;
+    let flareFailures = 0;
     router.post('/character-search', jsonParser, async (req, res) => {
         const greeting = typeof req.body?.greeting === 'string' ? req.body.greeting.slice(0, 140) : '';
         const sessionCookie = typeof req.body?.sessionCookie === 'string'
@@ -217,8 +263,19 @@ async function init(router) {
         if (searchUnauthorized) {
             return res.status(401).json({ error: 'Character search was disabled after an unauthorized response. Check your session cookie and restart SillyTavern to retry.' });
         }
-        if (searchForbidden) {
-            return res.status(403).json({ error: 'Character search is blocked by the provider (HTTP 403). Automated retries are disabled; use Manual Import or contact the provider for access.' });
+        let flaresolverrOrigin = null;
+        if (typeof req.body?.flaresolverrUrl === 'string' && req.body.flaresolverrUrl.trim()) {
+            try {
+                flaresolverrOrigin = normalizeEndpoint(req.body.flaresolverrUrl);
+            } catch (error) {
+                return res.status(400).json({ error: error.message, code: error.code, flaresolverrRequired: true });
+            }
+        }
+        if (searchForbidden && !flaresolverrOrigin) {
+            return res.status(403).json({
+                error: `Character search was blocked by Cloudflare (HTTP 403). Set up FlareSolverr (${FLARESOLVERR_URL}), enter its address in the Auto Search stage and run the connection test. Searches stay disabled until it works.`,
+                flaresolverrRequired: true,
+            });
         }
         if (Date.now() < searchBlockedUntil) {
             return res.status(429).json({ error: 'Character search is rate limited. Try again after the 10-minute cooldown.' });
@@ -237,36 +294,18 @@ async function init(router) {
         });
         searchInFlight = true;
         try {
-            const result = await new Promise((resolve, reject) => {
-                const request = https.request({
-                    hostname: 'caibotlist.com',
-                    path: `/api/recovery/search?${query.toString()}`,
-                    method: 'GET',
-                    headers: {
-                        Cookie: `session=${sessionCookie}`,
-                        Accept: 'text/html,application/json',
-                    },
-                    timeout: 15000,
-                }, (upstream) => {
-                    const chunks = [];
-                    let size = 0;
-                    upstream.on('data', (chunk) => {
-                        size += chunk.length;
-                        if (size > 2 * 1024 * 1024) {
-                            request.destroy(new Error('Character search response exceeded 2 MB.'));
-                            return;
-                        }
-                        chunks.push(chunk);
-                    });
-                    upstream.on('end', () => resolve({
-                        status: upstream.statusCode || 502,
-                        body: Buffer.concat(chunks).toString('utf8'),
-                    }));
-                });
-                request.on('timeout', () => request.destroy(new Error('Character search request timed out.')));
-                request.on('error', reject);
-                request.end();
-            });
+            let result;
+            if (flaresolverrOrigin) {
+                await flaresolverr.ensureVerified(flaresolverrOrigin);
+                // A working FlareSolverr lifts the earlier 403 lockout.
+                searchForbidden = false;
+                result = await flaresolverr.fetchPage(
+                    `https://${SEARCH_HOST}/api/recovery/search?${query.toString()}`,
+                    { cookies: [{ name: 'session', value: sessionCookie }] },
+                );
+            } else {
+                result = await fetchSearchDirect(query.toString(), sessionCookie);
+            }
             searchInFlight = false;
             if (result.status === 429 || result.status === 503) {
                 searchBlockedUntil = Date.now() + 10 * 60 * 1000;
@@ -280,8 +319,19 @@ async function init(router) {
             }
             if (result.status === 403) {
                 searchForbidden = true;
-                console.error('[migration-assistant] Character search provider returned HTTP 403; automated searches disabled.');
-                return res.status(403).json({ error: 'Character search is blocked by the provider (HTTP 403). Automated retries are disabled; use Manual Import or contact the provider for access.' });
+                if (flaresolverrOrigin) {
+                    flaresolverr.reset();
+                    console.error('[migration-assistant] Character search still returned HTTP 403 through FlareSolverr; automated searches disabled.');
+                    return res.status(403).json({
+                        error: 'Cloudflare still blocked the request even through FlareSolverr (HTTP 403). Make sure FlareSolverr is up to date, then run the connection test again. Searches stay disabled until it passes.',
+                        flaresolverrRequired: true,
+                    });
+                }
+                console.error('[migration-assistant] Character search provider returned HTTP 403; automated searches disabled until FlareSolverr is set up.');
+                return res.status(403).json({
+                    error: `Character search was blocked by Cloudflare (HTTP 403). Set up FlareSolverr (${FLARESOLVERR_URL}), enter its address in the Auto Search stage and run the connection test. Searches stay disabled until it works.`,
+                    flaresolverrRequired: true,
+                });
             }
             if (result.status !== 200) {
                 console.error(`[migration-assistant] Character search provider returned HTTP ${result.status}.`);
@@ -318,11 +368,52 @@ async function init(router) {
                     imageUrl: imageUrl.toString(),
                 });
             }
+            flareFailures = 0;
             return res.json({ results });
         } catch (error) {
             searchInFlight = false;
+            if (error instanceof FlareSolverrError) {
+                console.error(`[migration-assistant] FlareSolverr error (${error.code}):`, error.message);
+                if (error.code === 'solve_failed') {
+                    flareFailures += 1;
+                    if (flareFailures >= FLARESOLVERR_MAX_CONSECUTIVE_FAILURES) {
+                        flareFailures = 0;
+                        searchForbidden = true;
+                        flaresolverr.reset();
+                        return res.status(403).json({
+                            error: `FlareSolverr failed to get past Cloudflare ${FLARESOLVERR_MAX_CONSECUTIVE_FAILURES} times in a row, so searches were stopped. Check FlareSolverr's logs, then run the connection test again.`,
+                            flaresolverrRequired: true,
+                        });
+                    }
+                    return res.status(502).json({ error: error.message, code: error.code, retryable: true });
+                }
+                return res.status(502).json({ error: error.message, code: error.code, flaresolverrRequired: true });
+            }
             console.error('[migration-assistant] Character search request failed:', error.message);
             return res.status(502).json({ error: 'Character search request failed. Check the server connection and retry.' });
+        }
+    });
+
+    router.post('/flaresolverr/test', jsonParser, async (req, res) => {
+        let origin;
+        try {
+            origin = normalizeEndpoint(req.body?.url);
+        } catch (error) {
+            return res.status(400).json({ error: error.message, code: error.code });
+        }
+        if (searchInFlight) {
+            return res.status(409).json({ error: 'A character search is still running. Try again when it completes.' });
+        }
+        try {
+            const info = await flaresolverr.verify(origin);
+            // FlareSolverr is set up and functional: allow searching again.
+            searchForbidden = false;
+            flareFailures = 0;
+            return res.json({ ok: true, version: info.version });
+        } catch (error) {
+            const code = error instanceof FlareSolverrError ? error.code : 'unreachable';
+            console.warn(`[migration-assistant] FlareSolverr test failed (${code}):`, error.message);
+            return res.status(502).json({ error: error instanceof FlareSolverrError ? error.message : 'Could not connect to FlareSolverr.', code });
         }
     });
 
@@ -705,6 +796,7 @@ function sanitizeImageRef(value) {
 }
 
 async function exit() {
+    await flaresolverr.close();
     destroyAll();
     console.log(`[${PLUGIN_ID}] Server plugin unloaded`);
     return Promise.resolve();

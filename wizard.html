@@ -161,8 +161,21 @@
                         </label>
                         <label class="migasst-check"><input id="migasst_search_nsfw" type="checkbox"> Include NSFW results</label>
                         <button type="button" class="migasst-btn migasst-btn-primary" id="migasst_auto_search">Search every character</button>
-                        <p class="migasst-row-meta">Sign in at caibotlist.com, then copy your session cookie from browser DevTools. It is sent only to SillyTavern's server for the search request and is not saved.</p>
+                        <p class="migasst-row-meta">Sign in at caibotlist.com, then copy your session cookie from browser DevTools. It is sent only to SillyTavern's server (and to your FlareSolverr instance, if you enable it below) for the search request and is not saved.</p>
                       </div>
+                      <details class="migasst-flaresolverr" id="migasst_flaresolverr">
+                        <summary>Searches blocked by Cloudflare? Use FlareSolverr (optional)</summary>
+                        <div class="migasst-flaresolverr-body">
+                            <p class="migasst-row-meta">If searching fails with HTTP 403, Cloudflare is blocking the request. Run <a href="https://github.com/FlareSolverr/FlareSolverr" target="_blank" rel="noopener noreferrer">FlareSolverr</a>, enter its address here and test the connection. Searches will then be made through it. Your session cookie and search text are passed to that instance, so only use one you control.</p>
+                            <div class="migasst-flaresolverr-row">
+                                <label class="migasst-search-auth-field">FlareSolverr address
+                                    <input id="migasst_flaresolverr_url" class="migasst-input" type="text" autocomplete="off" spellcheck="false" placeholder="192.168.1.20:8191">
+                                </label>
+                                <button type="button" class="migasst-btn migasst-btn-ghost" id="migasst_flaresolverr_test">Test connection</button>
+                            </div>
+                            <div id="migasst_flaresolverr_status" class="migasst-status" hidden role="status" aria-live="polite"></div>
+                        </div>
+                      </details>
                       <div id="migasst_auto_search_status" class="migasst-status" hidden role="status" aria-live="polite"></div>
                     </div>
                     <div class="migasst-search-substage" data-search-substage="manual" hidden>

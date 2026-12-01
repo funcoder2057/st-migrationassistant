@@ -1,4 +1,4 @@
-import { downloadCharacterImage, searchCharactersByGreeting, searchCharactersByQuery } from './api.js';
+import { downloadCharacterImage, searchCharactersByGreeting, searchCharactersByQuery, testFlareSolverr } from './api.js';
 import { getUserAvatars, initPersona } from '../../../../scripts/personas.js';
 import { getRequestHeaders, saveSettingsDebounced } from '../../../../script.js';
 import { extension_settings } from '../../../extensions.js';
@@ -1231,7 +1231,7 @@ async function runClusterSearch(clusterId, mode) {
         }).join('');
     } catch (error) {
         if (resultsEl) {
-            const retryable = ![401, 403, 429, 503].includes(error.status);
+            const retryable = ![401, 403, 429, 503].includes(error.status) && !error.flaresolverrRequired;
             resultsEl.innerHTML = `<p class="migasst-status is-error">${escapeHtml(error.message)}</p>${retryable ? `<button type="button" class="migasst-btn migasst-btn-ghost migasst-btn-small" data-action="retry-search" data-mode="${mode}">Try again</button>` : ''}`;
         }
     }
@@ -1245,7 +1245,60 @@ function searchOptions() {
     return {
         sessionCookie: document.getElementById('migasst_search_cookie')?.value || '',
         nsfw: !!document.getElementById('migasst_search_nsfw')?.checked,
+        flaresolverrUrl: getFlaresolverrUrl(),
     };
+}
+
+function getFlaresolverrUrl() {
+    return String(document.getElementById('migasst_flaresolverr_url')?.value || '').trim();
+}
+
+/** The FlareSolverr address is not a secret, so it is remembered between sessions. */
+function saveFlaresolverrUrl() {
+    extension_settings[MODULE_NAME] = extension_settings[MODULE_NAME] || {};
+    extension_settings[MODULE_NAME].flaresolverrUrl = getFlaresolverrUrl();
+    saveSettingsDebounced();
+}
+
+/**
+ * Open the FlareSolverr panel on the Auto Search tab and explain what is needed.
+ * @param {string} [reason] message from the server (e.g. the 403 explanation)
+ */
+function revealFlaresolverrSetup(reason) {
+    setSearchSubstage('auto');
+    const panel = document.getElementById('migasst_flaresolverr');
+    if (panel) {
+        panel.open = true;
+    }
+    setStatus(document.getElementById('migasst_auto_search_status'), reason || 'Cloudflare is blocking searches. Set up FlareSolverr to continue.', true);
+    setStatus(document.getElementById('migasst_flaresolverr_status'), 'Enter your FlareSolverr address and run the connection test, then start the search again.');
+    document.getElementById('migasst_flaresolverr_url')?.focus();
+}
+
+async function testFlaresolverrConnection() {
+    const status = document.getElementById('migasst_flaresolverr_status');
+    const button = document.getElementById('migasst_flaresolverr_test');
+    const url = getFlaresolverrUrl();
+    if (!url) {
+        setStatus(status, 'Enter the address of your FlareSolverr instance first, e.g. 192.168.1.20:8191.', true);
+        return;
+    }
+    if (button) {
+        button.disabled = true;
+    }
+    setStatus(status, 'Testing connection…');
+    try {
+        const info = await testFlareSolverr(url);
+        saveFlaresolverrUrl();
+        setStatus(status, `Connected to FlareSolverr${info?.version ? ` v${info.version}` : ''}. Searches will now be made through it.`);
+        setStatus(document.getElementById('migasst_auto_search_status'), '');
+    } catch (error) {
+        setStatus(status, error.message || 'Could not connect to FlareSolverr.', true);
+    } finally {
+        if (button) {
+            button.disabled = false;
+        }
+    }
 }
 
 function chooseSearchResult(cluster, results) {
@@ -1297,6 +1350,9 @@ async function automaticallySearchExportCharacters() {
     if (button) {
         button.disabled = true;
     }
+    if (getFlaresolverrUrl()) {
+        saveFlaresolverrUrl();
+    }
     try {
         const candidates = state.clusters.filter((cluster) => {
             const override = state.matchOverrides.get(cluster.clusterId);
@@ -1312,9 +1368,10 @@ async function automaticallySearchExportCharacters() {
                 results = await searchCharactersByGreeting(cluster.greeting || cluster.greetingPreview || '', {
                     sessionCookie: cookie,
                     nsfw: !!document.getElementById('migasst_search_nsfw')?.checked,
+                    flaresolverrUrl: getFlaresolverrUrl(),
                 });
             } catch (error) {
-                if ([401, 403, 429, 503].includes(error.status)) {
+                if ([401, 403, 429, 503].includes(error.status) || error.flaresolverrRequired) {
                     throw error;
                 }
                 console.error(`[migration-assistant] search failed for ${cluster.clusterId}:`, error);
@@ -1361,6 +1418,13 @@ async function automaticallySearchExportCharacters() {
         renderSearchList();
         setStatus(status, `Automatic search finished. ${selectedCount} character(s) matched; ${notFoundCount} skipped, unmatched, or unavailable. Review those in Manual Import.`);
     } catch (error) {
+        if (error.flaresolverrRequired) {
+            // Stay on the Auto Search tab so FlareSolverr can be set up and the search re-run.
+            // Nothing is moved to Manual Import; characters matched so far are kept.
+            revealFlaresolverrSetup(error.message);
+            toastr.warning('Cloudflare is blocking searches. Set up FlareSolverr to continue.');
+            return;
+        }
         for (const cluster of state.clusters) {
             if (state.matchOverrides.get(cluster.clusterId)?.action !== 'skip') {
                 state.manualSearchClusters.add(cluster.clusterId);
@@ -2227,6 +2291,20 @@ function bindWizardEvents(root) {
     root.querySelector('#migasst_search_list')?.addEventListener('input', () => persistProgressSoon());
     root.querySelector('#migasst_auto_search')?.addEventListener('click', () => {
         void withLongTask(automaticallySearchExportCharacters);
+    });
+    const flaresolverrInput = root.querySelector('#migasst_flaresolverr_url');
+    if (flaresolverrInput) {
+        flaresolverrInput.value = extension_settings[MODULE_NAME]?.flaresolverrUrl || '';
+        flaresolverrInput.addEventListener('change', saveFlaresolverrUrl);
+        flaresolverrInput.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') {
+                e.preventDefault();
+                void testFlaresolverrConnection();
+            }
+        });
+    }
+    root.querySelector('#migasst_flaresolverr_test')?.addEventListener('click', () => {
+        void testFlaresolverrConnection();
     });
     root.querySelector('#migasst_search_list')?.addEventListener('click', async (e) => {
         const btn = e.target.closest('button[data-action]');

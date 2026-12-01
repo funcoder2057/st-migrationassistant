@@ -305,6 +305,46 @@
     margin: 0;
 }
 
+#migasst_wizard .migasst-flaresolverr {
+    margin-bottom: 1rem;
+    border: 1px solid var(--mig-line);
+    border-radius: var(--mig-radius-sm);
+    background: var(--mig-paper);
+}
+
+#migasst_wizard .migasst-flaresolverr > summary {
+    padding: 0.75rem 1rem;
+    color: var(--mig-ink);
+    font-weight: 600;
+    cursor: pointer;
+}
+
+#migasst_wizard .migasst-flaresolverr-body {
+    display: grid;
+    gap: 0.75rem;
+    padding: 0 1rem 1rem;
+}
+
+#migasst_wizard .migasst-flaresolverr-body > .migasst-row-meta {
+    margin: 0;
+}
+
+#migasst_wizard .migasst-flaresolverr-body a {
+    color: inherit;
+    text-decoration: underline;
+}
+
+#migasst_wizard .migasst-flaresolverr-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 0.75rem;
+    align-items: end;
+}
+
+#migasst_wizard .migasst-flaresolverr-body > .migasst-status {
+    margin-top: 0;
+}
+
 #migasst_search_dialog {
     width: min(620px, calc(100vw - 2rem));
     max-height: min(80vh, 720px);

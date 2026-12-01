@@ -1,6 +1,6 @@
 import { getRequestHeaders } from '../../../../script.js';
 
-async function postPlugin(path, body) {
+async function postPlugin(path, body, fallbackMessage = 'Character search failed') {
     const tokenResponse = await fetch('/csrf-token', { credentials: 'same-origin' });
     if (!tokenResponse.ok) {
         throw new Error(`Could not refresh SillyTavern's CSRF token (HTTP ${tokenResponse.status}).`);
@@ -21,8 +21,11 @@ async function postPlugin(path, body) {
     });
     const payload = await response.json().catch(() => ({}));
     if (!response.ok) {
-        const error = new Error(payload.error || `Character search failed (HTTP ${response.status}).`);
+        const error = new Error(payload.error || `${fallbackMessage} (HTTP ${response.status}).`);
         error.status = response.status;
+        error.code = payload.code || null;
+        // True when the user must set up (or re-test) FlareSolverr before searching can continue.
+        error.flaresolverrRequired = !!payload.flaresolverrRequired;
         throw error;
     }
     return payload;
@@ -37,6 +40,7 @@ export async function searchCharactersByGreeting(greeting, options = {}) {
         greeting: String(text || '').slice(0, 140),
         sessionCookie: options.sessionCookie,
         nsfw: !!options.nsfw,
+        flaresolverrUrl: String(options.flaresolverrUrl || '').trim() || undefined,
     });
     let payload;
     try {
@@ -60,6 +64,16 @@ export async function searchCharactersByGreeting(greeting, options = {}) {
 
 export async function searchCharactersByQuery(query, options = {}) {
     return searchCharactersByGreeting(query, options);
+}
+
+/**
+ * Ask the server plugin to verify a FlareSolverr instance. On success the server
+ * lifts any earlier Cloudflare (HTTP 403) lockout on searching.
+ * @param {string} url address of the FlareSolverr instance, e.g. 192.168.1.20:8191
+ * @returns {Promise<{ok: boolean, version: string|null}>}
+ */
+export async function testFlareSolverr(url) {
+    return postPlugin('flaresolverr/test', { url: String(url || '').trim() }, 'FlareSolverr connection test failed');
 }
 
 export async function downloadCharacterImage(url) {
