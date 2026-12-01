@@ -1,4 +1,4 @@
-import { searchCharactersByGreeting, searchCharactersByQuery } from './api.js';
+import { downloadCharacterImage, searchCharactersByGreeting, searchCharactersByQuery } from './api.js';
 import { getUserAvatars, initPersona } from '../../../../scripts/personas.js';
 import { getRequestHeaders, saveSettingsDebounced } from '../../../../script.js';
 import { extension_settings } from '../../../extensions.js';
@@ -10,7 +10,7 @@ const PLUGIN_BASE = `/api/plugins/${PLUGIN_ID}`;
 const WIZARD_TEMPLATE_URL = new URL('./wizard.html', import.meta.url).href;
 const STYLESHEET_URL = new URL('./style.css?v=10', import.meta.url).href;
 
-const STEPS = ['upload', 'chats', 'match', 'search', 'import', 'profiles'];
+const STEPS = ['upload', 'chats', 'match', 'search', 'import'];
 const THEME_STORAGE_KEY = 'migasst-theme-v2';
 const CLIENT_KEY_STORAGE_KEY = 'migasst-client-key-v1';
 const PROGRESS_DB_NAME = 'migasst-progress-v1';
@@ -22,7 +22,6 @@ const STEP_META = {
     match: { title: 'Confirm character clusters', next: 'Continue to search' },
     search: { title: 'Fill missing characters', next: 'Build import plan' },
     import: { title: 'Complete import', next: 'Import chats' },
-    profiles: { title: 'Optional profiles', next: 'Finish' },
 };
 
 /** @type {{sessionId: string|null, step: string, chats: any[], characters: any[], clusters: any[], planItems: any[], chatOverrides: Map<string, any>, matchOverrides: Map<string, any>, stats: any}} */
@@ -535,8 +534,8 @@ function restoreSnapshot(snapshot, saved) {
         : saved?.sessionId === snapshot.sessionId && STEPS.includes(saved.step)
             ? saved.step
             : 'upload';
-    state.step = savedStep === 'profiles' && !state.importCompleted && state.importPrepared
-        ? 'import'
+    state.step = snapshot.step === 'profiles'
+        ? (state.importCompleted ? 'search' : state.importPrepared ? 'import' : 'upload')
         : savedStep;
     renderChatList();
     renderMatchList();
@@ -846,10 +845,10 @@ function goToStep(step) {
     }
     if (next) {
         next.disabled = step === 'upload' ? !state.sessionId : false;
-        const label = step === 'profiles'
-            ? (state.profilesImported ? 'Done' : state.profiles.some((profile) => profile.include && profile.type) ? 'Import selected profiles' : 'Skip & finish')
+        const label = step === 'search' && state.importCompleted
+            ? 'Finish'
             : step === 'import' && state.importCompleted
-                ? 'Continue to optional stage'
+                ? 'Finish'
                 : STEP_META[step]?.next || 'Continue';
         setNextLabel(label);
     }
@@ -1102,7 +1101,7 @@ function renderSearchList() {
             .filter(([hitId]) => hitId.startsWith(`${cluster.clusterId}:`))
             .map(([hitId, hit]) => `
                 <div class="migasst-msg">
-                    <div class="migasst-msg-top"><span>${escapeHtml(hit.name)}</span>
+                    <div class="migasst-msg-top">${hit.imageUrl ? `<img class="migasst-search-hit-image" src="${escapeHtml(hit.imageUrl)}" alt="" loading="lazy">` : ''}<span>${escapeHtml(hit.name)}</span>
                     <button type="button" class="migasst-btn migasst-btn-primary migasst-btn-small" data-action="apply-search" data-hit-id="${escapeHtml(hitId)}">Use</button></div>
                     <div class="migasst-msg-body">${escapeHtml((hit.greeting || '').slice(0, 240))}</div>
                 </div>`)
@@ -1110,7 +1109,7 @@ function renderSearchList() {
         return `
         <article class="migasst-row is-warn" data-cluster-id="${escapeHtml(cluster.clusterId)}" style="animation-delay:${Math.min(i, 12) * 25}ms">
             <div>
-                <p class="migasst-row-title">${escapeHtml(cluster.match?.name || 'Needs character')}</p>
+                <p class="migasst-row-title">${escapeHtml(cluster.match?.name || 'Needs manual character match')}</p>
                 <p class="migasst-row-meta">${cluster.chatCount} chats · ${cluster.messageCount} messages</p>
                 <p class="migasst-row-preview">${escapeHtml(cluster.greetingPreview || '')}</p>
                 <div class="migasst-manual-box">
@@ -1127,7 +1126,7 @@ function renderSearchList() {
                     <label class="migasst-file-picker">Optional character image (PNG or JPEG)
                         <input type="file" data-field="image" accept="image/png,image/jpeg,.png,.jpg,.jpeg">
                     </label>
-                    <input class="migasst-input" data-field="query" placeholder="Search query (API stub)">
+                    <input class="migasst-input" data-field="query" placeholder="Character name or search phrase">
                 </div>
                 <div class="migasst-search-results" data-results>${results}</div>
             </div>
@@ -1150,18 +1149,34 @@ async function runClusterSearch(clusterId, mode) {
     }
     const resultsEl = row.querySelector('[data-results]');
     const queryInput = row.querySelector('[data-field="query"]');
+    const searchButton = row.querySelector(`[data-action="search-${mode}"]`);
+    if (mode === 'query' && !String(queryInput?.value || '').trim()) {
+        if (resultsEl) {
+            resultsEl.innerHTML = '<p class="migasst-status is-error">Enter a character name or search phrase first.</p>';
+        }
+        return;
+    }
+    if (!searchOptions().sessionCookie.trim()) {
+        if (resultsEl) {
+            resultsEl.innerHTML = '<p class="migasst-status is-error">Enter your c.ai botlist session cookie above to search.</p>';
+        }
+        return;
+    }
+    if (searchButton) {
+        searchButton.disabled = true;
+    }
     if (resultsEl) {
         resultsEl.innerHTML = '<p class="migasst-row-meta">Searching…</p>';
     }
     try {
         const results = mode === 'query'
-            ? await searchCharactersByQuery(String(queryInput?.value || cluster.greetingPreview || ''), { limit: 5 })
-            : await searchCharactersByGreeting(cluster.greetingPreview || cluster.greeting || '', { limit: 5 });
+            ? await searchCharactersByQuery(String(queryInput?.value || cluster.greetingPreview || ''), searchOptions())
+            : await searchCharactersByGreeting(cluster.greetingPreview || cluster.greeting || '', searchOptions());
         if (!resultsEl) {
             return;
         }
         if (!results.length) {
-            resultsEl.innerHTML = '<p class="migasst-row-meta">No results (API stub returns empty until configured).</p>';
+            resultsEl.innerHTML = '<p class="migasst-row-meta">No matching characters found. Complete a manual match below.</p>';
             return;
         }
         resultsEl.innerHTML = results.map((r, idx) => {
@@ -1186,7 +1201,116 @@ async function runClusterSearch(clusterId, mode) {
             resultsEl.innerHTML = `<p class="migasst-status is-error">${escapeHtml(error.message)}</p>`;
         }
     }
+    if (searchButton) {
+        searchButton.disabled = false;
+    }
     persistProgressSoon();
+}
+
+function searchOptions() {
+    return {
+        sessionCookie: document.getElementById('migasst_search_cookie')?.value || '',
+        nsfw: !!document.getElementById('migasst_search_nsfw')?.checked,
+    };
+}
+
+function chooseSearchResult(cluster, results) {
+    const dialog = document.getElementById('migasst_search_dialog');
+    const resultList = document.getElementById('migasst_search_dialog_results');
+    const greeting = document.getElementById('migasst_search_dialog_greeting');
+    if (!dialog || !resultList) {
+        return Promise.resolve(null);
+    }
+    greeting.textContent = cluster.greetingPreview || '';
+    resultList.innerHTML = results.map((item, index) => `
+        <button type="button" class="migasst-search-choice" data-choice="${index}">
+            <img src="${escapeHtml(item.imageUrl)}" alt="" loading="lazy">
+            <span><strong>${escapeHtml(item.name)}</strong><small>${escapeHtml(item.creator || item.description || '')}</small></span>
+        </button>
+    `).join('');
+    return new Promise((resolve) => {
+        const finish = (value) => {
+            dialog.removeEventListener('click', onClick);
+            dialog.removeEventListener('close', onClose);
+            resolve(value);
+        };
+        const onClick = (event) => {
+            const choice = event.target.closest('[data-choice]');
+            if (choice) {
+                const selected = results[Number(choice.dataset.choice)];
+                dialog.close();
+                finish(selected || null);
+            } else if (event.target.closest('[data-search-dialog="skip"], [data-search-dialog="manual"]')) {
+                dialog.close();
+                finish(null);
+            }
+        };
+        const onClose = () => finish(null);
+        dialog.addEventListener('click', onClick);
+        dialog.addEventListener('close', onClose, { once: true });
+        dialog.showModal();
+    });
+}
+
+async function automaticallySearchExportCharacters() {
+    const cookie = document.getElementById('migasst_search_cookie')?.value.trim();
+    if (!cookie) {
+        toastr.warning('Enter your c.ai botlist session cookie to search export greetings.');
+        return;
+    }
+    const button = document.getElementById('migasst_auto_search');
+    if (button) {
+        button.disabled = true;
+    }
+    try {
+        const needing = state.clusters.filter((cluster) => {
+            const override = state.matchOverrides.get(cluster.clusterId);
+            return (cluster.needsSearch || !cluster.match) && !['skip', 'manual', 'replace', 'keep'].includes(override?.action);
+        });
+        for (const cluster of needing) {
+            let results;
+            try {
+                results = await searchCharactersByGreeting(cluster.greeting || cluster.greetingPreview || '', {
+                    sessionCookie: cookie,
+                    nsfw: !!document.getElementById('migasst_search_nsfw')?.checked,
+                });
+            } catch (error) {
+                if (error.status === 401 || error.status === 429) {
+                    throw error;
+                }
+                console.error(`[migration-assistant] search failed for ${cluster.clusterId}:`, error);
+                continue;
+            }
+            if (!results.length) {
+                continue;
+            }
+            const selected = await chooseSearchResult(cluster, results);
+            if (!selected) {
+                continue;
+            }
+            const imageUrl = await downloadCharacterImage(selected.imageUrl);
+            state.matchOverrides.set(cluster.clusterId, {
+                clusterId: cluster.clusterId,
+                action: 'replace',
+                character: {
+                    source: 'caibotlist',
+                    name: selected.name,
+                    greeting: cluster.greeting || cluster.greetingPreview || '',
+                    description: selected.description || '',
+                    definition: '',
+                    imageUrl,
+                },
+            });
+            await persistProgress();
+        }
+        renderSearchList();
+    } catch (error) {
+        toastr.error(error.message || 'Automatic character search failed.');
+    } finally {
+        if (button) {
+            button.disabled = false;
+        }
+    }
 }
 
 async function saveManualCharacter(clusterId, row) {
@@ -1322,7 +1446,7 @@ async function runImport() {
         return;
     }
     if (state.importCompleted) {
-        goToStep('profiles');
+        goToStep('search');
         return;
     }
     const result = document.getElementById('migasst_import_result');
@@ -1385,7 +1509,8 @@ async function runImport() {
         }
         state.importCompleted = true;
         await persistProgress();
-        goToStep('profiles');
+        setStatus(document.getElementById('migasst_profile_status'), 'Chats imported. Add optional characters or personas here, or finish the migration.');
+        goToStep('search');
     } catch (error) {
         if (await recoverExpiredSession(error)) {
             return;
@@ -1659,9 +1784,6 @@ async function processProfileFiles(files) {
     if (added) {
         state.profilesImported = false;
     }
-    if (state.step === 'profiles') {
-        setNextLabel(state.profilesImported ? 'Done' : state.profiles.some((profile) => profile.include && profile.type) ? 'Import selected profiles' : 'Skip & finish');
-    }
     setStatus(status, `${added} file(s) ready.${errors.length ? ` ${errors.join(' ')}` : ''}`, errors.length > 0);
     await persistProgress();
 }
@@ -1726,7 +1848,6 @@ async function importProfiles() {
         state.profilesImported = false;
         renderProfileList();
         setStatus(result, `Imported ${imported} profile(s). Retry failed items: ${failures.join('; ')}`, true);
-        setNextLabel(state.profiles.some((profile) => profile.include && profile.type) ? 'Retry failed profiles' : 'Done');
     } else {
         finishProfiles(`Imported ${imported} profile(s).`);
     }
@@ -1735,7 +1856,6 @@ async function importProfiles() {
 function finishProfiles(message, isError = false) {
     state.profilesImported = true;
     setStatus(document.getElementById('migasst_profile_status'), message, isError);
-    setNextLabel('Done');
     void persistProgress();
 }
 
@@ -1823,19 +1943,16 @@ async function performNext() {
             return;
         }
         if (state.step === 'search') {
-            await confirmSearchAndPlan();
+            if (state.importCompleted) {
+                closeWizard();
+            } else {
+                await confirmSearchAndPlan();
+            }
             return;
         }
         if (state.step === 'import') {
             await runImport();
             return;
-        }
-        if (state.step === 'profiles') {
-            if (state.profilesImported) {
-                closeWizard();
-            } else {
-                await importProfiles();
-            }
         }
     } catch (error) {
         if (await recoverExpiredSession(error)) {
@@ -1862,9 +1979,8 @@ function bindWizardEvents(root) {
     root.querySelector('#migasst_back')?.addEventListener('click', onBack);
     root.querySelector('#migasst_next')?.addEventListener('click', onNext);
     root.querySelector('#migasst_danger')?.addEventListener('click', discardSession);
-    root.querySelector('#migasst_profiles_skip')?.addEventListener('click', () => {
-        finishProfiles('Optional character and persona imports skipped.');
-        closeWizard();
+    root.querySelector('#migasst_import_profiles')?.addEventListener('click', () => {
+        void withLongTask(importProfiles);
     });
     root.querySelector('#migasst_profile_files')?.addEventListener('change', (event) => {
         const files = Array.from(event.target.files || []);
@@ -1969,6 +2085,9 @@ function bindWizardEvents(root) {
         }
     });
     root.querySelector('#migasst_search_list')?.addEventListener('input', () => persistProgressSoon());
+    root.querySelector('#migasst_auto_search')?.addEventListener('click', () => {
+        void withLongTask(automaticallySearchExportCharacters);
+    });
     root.querySelector('#migasst_search_list')?.addEventListener('click', async (e) => {
         const btn = e.target.closest('button[data-action]');
         const row = e.target.closest('[data-cluster-id]');
@@ -2002,13 +2121,22 @@ function bindWizardEvents(root) {
             if (!hit) {
                 return;
             }
-            state.matchOverrides.set(clusterId, {
-                clusterId,
-                action: 'replace',
-                character: hit,
-            });
-            toastr.success('Search result applied');
-            persistProgressSoon();
+            try {
+                const character = { ...hit };
+                if (character.imageUrl && !character.imageUrl.startsWith('data:')) {
+                    character.imageUrl = await downloadCharacterImage(character.imageUrl);
+                }
+                state.matchOverrides.set(clusterId, {
+                    clusterId,
+                    action: 'replace',
+                    character,
+                });
+                toastr.success('Search result applied');
+                renderSearchList();
+                void persistProgress();
+            } catch (error) {
+                toastr.error(error.message || 'Could not apply search result.');
+            }
         }
     });
     root.querySelector('#migasst_search_list')?.addEventListener('change', (event) => {
@@ -2061,22 +2189,14 @@ function bindWizardEvents(root) {
         }
         if (field === 'type') {
             profile.type = event.target.value;
-            const next = root.querySelector('#migasst_next');
             if (profile.include && profile.type) {
                 state.profilesImported = false;
-            }
-            if (next) {
-                setNextLabel(state.profilesImported ? 'Done' : state.profiles.some((item) => item.include && item.type) ? 'Import selected profiles' : 'Skip & finish');
             }
             persistProgressSoon();
         } else if (field === 'include') {
             profile.include = event.target.checked;
-            const next = root.querySelector('#migasst_next');
             if (profile.include && profile.type) {
                 state.profilesImported = false;
-            }
-            if (next) {
-                setNextLabel(state.profilesImported ? 'Done' : state.profiles.some((item) => item.include && item.type) ? 'Import selected profiles' : 'Skip & finish');
             }
             persistProgressSoon();
         } else if (field === 'image') {

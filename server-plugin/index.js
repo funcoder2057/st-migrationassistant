@@ -2,6 +2,7 @@
 
 const path = require('path');
 const fs = require('fs');
+const https = require('https');
 const { createSession, getSession, getSessionByClientKey, destroySession, destroyAll } = require('./lib/sessions');
 const { extractExportZip } = require('./lib/zip');
 const { parseExport, applyChatOverrides } = require('./lib/parse');
@@ -197,6 +198,161 @@ function sessionSnapshot(sessionId, session) {
  */
 async function init(router) {
     router.get('/probe', (_req, res) => res.sendStatus(204));
+
+    let searchBlockedUntil = 0;
+    let searchUnauthorized = false;
+    let searchInFlight = false;
+    router.post('/character-search', jsonParser, async (req, res) => {
+        const greeting = typeof req.body?.greeting === 'string' ? req.body.greeting.slice(0, 140) : '';
+        const sessionCookie = typeof req.body?.sessionCookie === 'string'
+            ? req.body.sessionCookie.trim().replace(/^session=/i, '')
+            : '';
+        if (!greeting || !sessionCookie || /[\r\n;]/.test(sessionCookie)) {
+            return res.status(400).json({ error: 'A greeting and valid c.ai botlist session cookie are required.' });
+        }
+        if (searchUnauthorized) {
+            return res.status(401).json({ error: 'Character search was disabled after an unauthorized response. Check your session cookie and restart SillyTavern to retry.' });
+        }
+        if (Date.now() < searchBlockedUntil) {
+            return res.status(429).json({ error: 'Character search is rate limited. Try again after the 10-minute cooldown.' });
+        }
+        if (searchInFlight) {
+            return res.status(409).json({ error: 'Another character search is still running. Retry when it completes.' });
+        }
+        const query = new URLSearchParams({
+            q: greeting,
+            creator: '',
+            character_name: '',
+            fandom: '',
+            avatar: '',
+            last_seen_days: '',
+            content_rating: req.body?.nsfw ? 'both' : 'sfw',
+        });
+        searchInFlight = true;
+        try {
+            const result = await new Promise((resolve, reject) => {
+                const request = https.request({
+                    hostname: 'caibotlist.com',
+                    path: `/api/recovery/search?${query.toString()}`,
+                    method: 'GET',
+                    headers: {
+                        Cookie: `session=${sessionCookie}`,
+                        Accept: 'text/html,application/json',
+                    },
+                    timeout: 15000,
+                }, (upstream) => {
+                    const chunks = [];
+                    let size = 0;
+                    upstream.on('data', (chunk) => {
+                        size += chunk.length;
+                        if (size > 2 * 1024 * 1024) {
+                            request.destroy(new Error('Character search response exceeded 2 MB.'));
+                            return;
+                        }
+                        chunks.push(chunk);
+                    });
+                    upstream.on('end', () => resolve({
+                        status: upstream.statusCode || 502,
+                        body: Buffer.concat(chunks).toString('utf8'),
+                    }));
+                });
+                request.on('timeout', () => request.destroy(new Error('Character search request timed out.')));
+                request.on('error', reject);
+                request.end();
+            });
+            searchInFlight = false;
+            if (result.status === 429) {
+                searchBlockedUntil = Date.now() + 10 * 60 * 1000;
+                console.warn('[migration-assistant] Character search provider returned HTTP 429; cooling down for 10 minutes.');
+                return res.status(429).json({ error: 'Character search is rate limited. Try again in 10 minutes.' });
+            }
+            if (result.status === 401) {
+                searchUnauthorized = true;
+                console.error('[migration-assistant] Character search provider returned HTTP 401; further searches disabled.');
+                return res.status(401).json({ error: 'The provider rejected the session cookie. Sign in again and reload SillyTavern.' });
+            }
+            if (result.status !== 200) {
+                console.error(`[migration-assistant] Character search provider returned HTTP ${result.status}.`);
+                return res.status(502).json({ error: `Character search provider returned HTTP ${result.status}. You can retry.` });
+            }
+            const decodeHtml = (value) => String(value || '')
+                .replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#39;|&#x27;/g, "'")
+                .replace(/&lt;/g, '<').replace(/&gt;/g, ' ').replace(/&nbsp;/g, ' ')
+                .replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+            const results = [];
+            const articles = result.body.match(/<article\b[\s\S]*?<\/article>/gi) || [];
+            for (const article of articles.slice(0, 10)) {
+                const profile = article.match(/href=["']\/character\/[^/"']+\/([^"']+)["']/i);
+                const title = article.match(/<p\b[^>]*class=["'][^"']*\btitle\b[^"']*["'][^>]*>([\s\S]*?)<\/p>/i);
+                const image = article.match(/<img\b[^>]*\bsrc=["']([^"']+)["']/i);
+                const subtitle = article.match(/<p\b[^>]*class=["'][^"']*\bsubtitle\b[^"']*["'][^>]*>([\s\S]*?)<\/p>/i);
+                const creator = article.match(/href=["']\/profile\/([^"']+)["']/i);
+                const name = decodeHtml(title?.[1]);
+                if (!name || !image?.[1]) {
+                    continue;
+                }
+                const imageUrl = new URL(image[1].replace(/&amp;/g, '&'), 'https://caibotlist.com');
+                if (imageUrl.protocol !== 'https:' || !['characterai.io', 'caibotlist.com'].includes(imageUrl.hostname)) {
+                    continue;
+                }
+                results.push({
+                    id: decodeURIComponent(profile?.[1] || ''),
+                    name: name.slice(0, 120),
+                    creator: decodeHtml(creator?.[1]).slice(0, 120),
+                    description: decodeHtml(subtitle?.[1]).slice(0, 500),
+                    imageUrl: imageUrl.toString(),
+                });
+            }
+            return res.json({ results });
+        } catch (error) {
+            searchInFlight = false;
+            console.error('[migration-assistant] Character search request failed:', error.message);
+            return res.status(502).json({ error: 'Character search request failed. Check the server connection and retry.' });
+        }
+    });
+
+    router.post('/character-image', jsonParser, async (req, res) => {
+        let imageUrl;
+        try {
+            imageUrl = new URL(String(req.body?.url || ''));
+        } catch {
+            return res.status(400).json({ error: 'Invalid character image URL.' });
+        }
+        if (imageUrl.protocol !== 'https:' || !['characterai.io', 'caibotlist.com'].includes(imageUrl.hostname)) {
+            return res.status(400).json({ error: 'Character image host is not allowed.' });
+        }
+        try {
+            const image = await new Promise((resolve, reject) => {
+                const request = https.get(imageUrl, { timeout: 15000 }, (upstream) => {
+                    if (upstream.statusCode !== 200 || !/^image\/(?:png|jpeg|webp)$/i.test(upstream.headers['content-type'] || '')) {
+                        upstream.resume();
+                        reject(new Error(`Image provider returned HTTP ${upstream.statusCode || 502}.`));
+                        return;
+                    }
+                    const chunks = [];
+                    let size = 0;
+                    upstream.on('data', (chunk) => {
+                        size += chunk.length;
+                        if (size > 4 * 1024 * 1024) {
+                            request.destroy(new Error('Character image exceeds 4 MB.'));
+                            return;
+                        }
+                        chunks.push(chunk);
+                    });
+                    upstream.on('end', () => resolve({
+                        type: upstream.headers['content-type'].split(';')[0],
+                        data: Buffer.concat(chunks).toString('base64'),
+                    }));
+                });
+                request.on('timeout', () => request.destroy(new Error('Character image request timed out.')));
+                request.on('error', reject);
+            });
+            return res.json({ imageDataUrl: `data:${image.type};base64,${image.data}` });
+        } catch (error) {
+            console.error('[migration-assistant] Character image download failed:', error.message);
+            return res.status(502).json({ error: 'Could not download the selected character image.' });
+        }
+    });
 
     router.get('/session/restore/:clientKey', (req, res) => {
         const found = getSessionByClientKey(String(req.params.clientKey || ''));

@@ -281,6 +281,114 @@
     backdrop-filter: blur(10px);
 }
 
+#migasst_wizard .migasst-search-auth {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    gap: 0.75rem;
+    align-items: end;
+    padding: 1rem;
+    margin-bottom: 1rem;
+    border: 1px solid var(--mig-line);
+    border-radius: var(--mig-radius-sm);
+    background: var(--mig-paper);
+}
+
+#migasst_wizard .migasst-search-auth-field {
+    display: grid;
+    gap: 0.35rem;
+    color: var(--mig-ink);
+    font-weight: 600;
+}
+
+#migasst_wizard .migasst-search-auth > .migasst-row-meta {
+    grid-column: 1 / -1;
+    margin: 0;
+}
+
+#migasst_search_dialog {
+    width: min(620px, calc(100vw - 2rem));
+    max-height: min(80vh, 720px);
+    padding: 1.4rem;
+    border: 1px solid #444444ba;
+    border-radius: 16px;
+    background: #EBF2FA;
+    color: #011502;
+    box-shadow: 0 24px 80px rgba(0, 0, 0, 0.55);
+}
+
+#migasst_search_dialog::backdrop {
+    background: rgba(0, 0, 0, 0.82);
+}
+
+#migasst_search_dialog h2 {
+    margin: 0 0 0.75rem;
+}
+
+#migasst_search_dialog form {
+    display: grid;
+    gap: 0.75rem;
+}
+
+#migasst_search_dialog_results {
+    display: grid;
+    gap: 0.5rem;
+    max-height: 48vh;
+    overflow: auto;
+}
+
+#migasst_search_dialog .migasst-search-choice {
+    display: flex;
+    align-items: center;
+    gap: 0.8rem;
+    padding: 0.65rem;
+    border: 1px solid #aebdcb;
+    border-radius: 10px;
+    background: #ffffff;
+    color: #011502;
+    text-align: left;
+    cursor: pointer;
+}
+
+#migasst_search_dialog .migasst-search-choice:hover {
+    border-color: #064789;
+}
+
+#migasst_search_dialog .migasst-search-choice img {
+    width: 52px;
+    height: 52px;
+    border-radius: 8px;
+    object-fit: cover;
+}
+
+#migasst_search_dialog .migasst-search-choice span,
+#migasst_search_dialog .migasst-search-choice small {
+    display: block;
+}
+
+#migasst_search_dialog .migasst-search-dialog-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 0.5rem;
+}
+
+#migasst_wizard .migasst-profile-import {
+    margin-top: 1.25rem;
+    padding: 1rem;
+    border: 1px solid var(--mig-line);
+    border-radius: var(--mig-radius-sm);
+    background: var(--mig-paper);
+    color: var(--mig-ink);
+}
+
+#migasst_wizard .migasst-profile-import > summary {
+    cursor: pointer;
+    font-weight: 700;
+}
+
+#migasst_wizard .migasst-profile-import[open] > summary {
+    margin-bottom: 0.75rem;
+}
+
 #migasst_wizard .migasst-shell {
     position: relative;
     z-index: 1;
