@@ -23,4 +23,7 @@ There is no API for other providers and there should be no attempt to automatica
 ## Failures
 - If an API request fails with a 429 error, wait 10 minutes before making any more requests. 
 - If an API request fails with a 401 error and a token was passed, log an error and make no more requests
+- If an API request fails with a 403 error, recommend the user sets up Flaresolverr (https://github.com/FlareSolverr/FlareSolverr) and provides its IP to the plugin to make the requests through that. Do this after the 1st 403 and do not allow reattempts until this is setup and functional.
+- If an API request fails with a 422 error, truncate the greeting size to be less than 140 characters
+- If an API request fails with a 503 error, wait 10 minutes before making any more requests.
 - If any other API errors occur (except 200), provide the option to try again and log the error code recieved.

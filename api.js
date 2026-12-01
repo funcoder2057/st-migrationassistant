@@ -33,11 +33,28 @@ async function postPlugin(path, body) {
  * The session cookie is sent only with the request and is never persisted.
  */
 export async function searchCharactersByGreeting(greeting, options = {}) {
-    const payload = await postPlugin('character-search', {
-        greeting: String(greeting || '').slice(0, 140),
+    const request = (text) => postPlugin('character-search', {
+        greeting: String(text || '').slice(0, 140),
         sessionCookie: options.sessionCookie,
         nsfw: !!options.nsfw,
     });
+    let payload;
+    try {
+        payload = await request(greeting);
+    } catch (error) {
+        if (error.status !== 422) {
+            throw error;
+        }
+        console.warn('[migration-assistant] Character search returned HTTP 422; retrying with a shorter greeting.');
+        try {
+            payload = await request(String(greeting || '').slice(0, 120));
+        } catch (retryError) {
+            if (retryError.status === 422) {
+                retryError.message = 'The provider rejected the shortened greeting (HTTP 422). Edit or shorten the greeting before retrying.';
+            }
+            throw retryError;
+        }
+    }
     return Array.isArray(payload.results) ? payload.results : [];
 }
 

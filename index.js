@@ -1231,7 +1231,8 @@ async function runClusterSearch(clusterId, mode) {
         }).join('');
     } catch (error) {
         if (resultsEl) {
-            resultsEl.innerHTML = `<p class="migasst-status is-error">${escapeHtml(error.message)}</p>`;
+            const retryable = ![401, 403, 429, 503].includes(error.status);
+            resultsEl.innerHTML = `<p class="migasst-status is-error">${escapeHtml(error.message)}</p>${retryable ? `<button type="button" class="migasst-btn migasst-btn-ghost migasst-btn-small" data-action="retry-search" data-mode="${mode}">Try again</button>` : ''}`;
         }
     }
     if (searchButton) {
@@ -1313,7 +1314,7 @@ async function automaticallySearchExportCharacters() {
                     nsfw: !!document.getElementById('migasst_search_nsfw')?.checked,
                 });
             } catch (error) {
-                if (error.status === 401 || error.status === 429) {
+                if ([401, 403, 429, 503].includes(error.status)) {
                     throw error;
                 }
                 console.error(`[migration-assistant] search failed for ${cluster.clusterId}:`, error);
@@ -2239,6 +2240,10 @@ function bindWizardEvents(root) {
         }
         if (btn.dataset.action === 'search-query') {
             await withLongTask(() => runClusterSearch(clusterId, 'query'));
+        }
+        if (btn.dataset.action === 'retry-search') {
+            const mode = btn.dataset.mode === 'query' ? 'query' : 'greeting';
+            await withLongTask(() => runClusterSearch(clusterId, mode));
         }
         if (btn.dataset.action === 'save-manual') {
             try {

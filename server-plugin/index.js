@@ -204,6 +204,7 @@ async function init(router) {
 
     let searchBlockedUntil = 0;
     let searchUnauthorized = false;
+    let searchForbidden = false;
     let searchInFlight = false;
     router.post('/character-search', jsonParser, async (req, res) => {
         const greeting = typeof req.body?.greeting === 'string' ? req.body.greeting.slice(0, 140) : '';
@@ -215,6 +216,9 @@ async function init(router) {
         }
         if (searchUnauthorized) {
             return res.status(401).json({ error: 'Character search was disabled after an unauthorized response. Check your session cookie and restart SillyTavern to retry.' });
+        }
+        if (searchForbidden) {
+            return res.status(403).json({ error: 'Character search is blocked by the provider (HTTP 403). Automated retries are disabled; use Manual Import or contact the provider for access.' });
         }
         if (Date.now() < searchBlockedUntil) {
             return res.status(429).json({ error: 'Character search is rate limited. Try again after the 10-minute cooldown.' });
@@ -264,19 +268,27 @@ async function init(router) {
                 request.end();
             });
             searchInFlight = false;
-            if (result.status === 429) {
+            if (result.status === 429 || result.status === 503) {
                 searchBlockedUntil = Date.now() + 10 * 60 * 1000;
-                console.warn('[migration-assistant] Character search provider returned HTTP 429; cooling down for 10 minutes.');
-                return res.status(429).json({ error: 'Character search is rate limited. Try again in 10 minutes.' });
+                console.warn(`[migration-assistant] Character search provider returned HTTP ${result.status}; cooling down for 10 minutes.`);
+                return res.status(result.status).json({ error: `Character search provider returned HTTP ${result.status}. Try again in 10 minutes.` });
             }
             if (result.status === 401) {
                 searchUnauthorized = true;
                 console.error('[migration-assistant] Character search provider returned HTTP 401; further searches disabled.');
                 return res.status(401).json({ error: 'The provider rejected the session cookie. Sign in again and reload SillyTavern.' });
             }
+            if (result.status === 403) {
+                searchForbidden = true;
+                console.error('[migration-assistant] Character search provider returned HTTP 403; automated searches disabled.');
+                return res.status(403).json({ error: 'Character search is blocked by the provider (HTTP 403). Automated retries are disabled; use Manual Import or contact the provider for access.' });
+            }
             if (result.status !== 200) {
                 console.error(`[migration-assistant] Character search provider returned HTTP ${result.status}.`);
-                return res.status(502).json({ error: `Character search provider returned HTTP ${result.status}. You can retry.` });
+                return res.status(result.status).json({
+                    error: `Character search provider returned HTTP ${result.status}. You can retry.`,
+                    retryable: true,
+                });
             }
             const decodeHtml = (value) => String(value || '')
                 .replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#39;|&#x27;/g, "'")
