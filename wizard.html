@@ -67,6 +67,12 @@
                         </span>
                     </button>
                 </li>
+                <li class="migasst-step" data-step="profiles">
+                    <button type="button" class="migasst-step-btn" data-step="profiles" disabled>
+                        <span class="migasst-step-index">6</span>
+                        <span class="migasst-step-copy"><strong>Profiles</strong><small>Optional imports</small></span>
+                    </button>
+                </li>
             </ol>
 
             <div class="migasst-rail-foot">
@@ -143,27 +149,26 @@
 
                 <!-- SEARCH -->
                 <section class="migasst-panel" data-panel="search">
-                    <p class="migasst-lede" data-i18n="migasst_search_help">For clusters without a solid export match, import a SillyTavern character card or enter its details manually.</p>
-                    <div class="migasst-search-auth">
+                    <p class="migasst-lede">Search CharacterAI export greetings automatically, then manually import or edit any unmatched character.</p>
+                    <div class="migasst-search-tabs" role="tablist" aria-label="Character search stages">
+                        <button type="button" class="migasst-search-tab is-active" role="tab" aria-selected="true" data-search-stage="auto">Auto Search</button>
+                        <button type="button" class="migasst-search-tab" role="tab" aria-selected="false" data-search-stage="manual">Manual Import</button>
+                    </div>
+                    <div class="migasst-search-substage is-active" data-search-substage="auto">
+                      <div class="migasst-search-auth">
                         <label class="migasst-search-auth-field">c.ai botlist session cookie
                             <input id="migasst_search_cookie" class="migasst-input" type="password" autocomplete="off" placeholder="Paste the session cookie value">
                         </label>
                         <label class="migasst-check"><input id="migasst_search_nsfw" type="checkbox"> Include NSFW results</label>
-                        <button type="button" class="migasst-btn migasst-btn-primary" id="migasst_auto_search">Search export greetings</button>
+                        <button type="button" class="migasst-btn migasst-btn-primary" id="migasst_auto_search">Search every character</button>
                         <p class="migasst-row-meta">Sign in at caibotlist.com, then copy your session cookie from browser DevTools. It is sent only to SillyTavern's server for the search request and is not saved.</p>
+                      </div>
+                      <div id="migasst_auto_search_status" class="migasst-status" hidden role="status" aria-live="polite"></div>
                     </div>
-                    <div class="migasst-list" id="migasst_search_list" role="list"></div>
-                    <details class="migasst-profile-import">
-                        <summary>Add optional characters or personas</summary>
-                        <p class="migasst-row-meta">Choose the type for each file. PNG metadata is treated as data only.</p>
-                        <label class="migasst-file-picker">
-                            <span>Choose character card PNG or JSON files</span>
-                            <input type="file" id="migasst_profile_files" accept=".png,.json,image/png,application/json" multiple>
-                        </label>
-                        <div class="migasst-list" id="migasst_profile_list" role="list"></div>
-                        <div id="migasst_profile_status" class="migasst-status" hidden role="status" aria-live="polite"></div>
-                        <button type="button" id="migasst_import_profiles" class="migasst-btn migasst-btn-primary">Import selected profiles</button>
-                    </details>
+                    <div class="migasst-search-substage" data-search-substage="manual" hidden>
+                        <p class="migasst-row-meta">Characters skipped or not found are listed here for manual matching.</p>
+                        <div class="migasst-list" id="migasst_search_list" role="list"></div>
+                    </div>
                 </section>
 
                 <!-- IMPORT -->
@@ -172,6 +177,22 @@
                     <div class="migasst-stat-pill" id="migasst_import_stats" aria-live="polite"></div>
                     <div class="migasst-list" id="migasst_import_list" role="list"></div>
                     <div id="migasst_import_result" class="migasst-status" hidden role="status" aria-live="polite"></div>
+                </section>
+
+                <section class="migasst-panel" data-panel="profiles">
+                    <p class="migasst-lede">Select characters from the export's character.json to add as SillyTavern characters or personas. If no character.json was uploaded, skip this stage.</p>
+                    <div class="migasst-list" id="migasst_export_profile_list" role="list"></div>
+                    <details class="migasst-profile-import">
+                        <summary>Import additional character card files</summary>
+                        <label class="migasst-file-picker">
+                            <span>Choose character card PNG or JSON files</span>
+                            <input type="file" id="migasst_profile_files" accept=".png,.json,image/png,application/json" multiple>
+                        </label>
+                        <div class="migasst-list" id="migasst_profile_list" role="list"></div>
+                    </details>
+                    <div id="migasst_profile_status" class="migasst-status" hidden role="status" aria-live="polite"></div>
+                    <button type="button" id="migasst_import_profiles" class="migasst-btn migasst-btn-primary">Import selected profiles</button>
+                    <button type="button" id="migasst_profiles_skip" class="migasst-btn migasst-btn-ghost">Skip optional profiles</button>
                 </section>
 
             </div>

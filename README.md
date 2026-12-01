@@ -1,6 +1,6 @@
 # Migration Assistant
 
-SillyTavern extension + server plugin that migrates **CharacterAI data exports** (`Username.zip` or `message.json`) into SillyTavern, with review checkpoints for chat sorting, character matching, manual overrides, and optional profile imports in the Search stage.
+SillyTavern extension + server plugin that migrates **CharacterAI data exports** (`Username.zip` or `message.json`) into SillyTavern, with review checkpoints for chat sorting, character matching, automatic and manual character search, and optional persona imports from `character.json`.
 
 ## Install
 

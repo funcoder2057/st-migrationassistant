@@ -389,6 +389,33 @@
     margin-bottom: 0.75rem;
 }
 
+#migasst_wizard .migasst-search-tabs {
+    display: flex;
+    gap: 0.5rem;
+    margin-bottom: 1rem;
+    border-bottom: 1px solid var(--mig-line);
+}
+
+#migasst_wizard .migasst-search-tab {
+    padding: 0.65rem 0.9rem;
+    border: 0;
+    border-bottom: 3px solid transparent;
+    background: transparent;
+    color: var(--mig-ink);
+    font: inherit;
+    font-weight: 700;
+    cursor: pointer;
+}
+
+#migasst_wizard .migasst-search-tab.is-active {
+    border-bottom-color: var(--mig-blue);
+    color: var(--mig-blue);
+}
+
+#migasst_wizard .migasst-search-substage[hidden] {
+    display: none !important;
+}
+
 #migasst_wizard .migasst-shell {
     position: relative;
     z-index: 1;

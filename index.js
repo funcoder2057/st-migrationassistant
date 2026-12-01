@@ -8,9 +8,9 @@ const PLUGIN_ID = 'migration-assistant';
 const RUNTIME_KEY = '__stMigrationAssistantMounted';
 const PLUGIN_BASE = `/api/plugins/${PLUGIN_ID}`;
 const WIZARD_TEMPLATE_URL = new URL('./wizard.html', import.meta.url).href;
-const STYLESHEET_URL = new URL('./style.css?v=10', import.meta.url).href;
+const STYLESHEET_URL = new URL('./style.css?v=12', import.meta.url).href;
 
-const STEPS = ['upload', 'chats', 'match', 'search', 'import'];
+const STEPS = ['upload', 'chats', 'match', 'search', 'import', 'profiles'];
 const THEME_STORAGE_KEY = 'migasst-theme-v2';
 const CLIENT_KEY_STORAGE_KEY = 'migasst-client-key-v1';
 const PROGRESS_DB_NAME = 'migasst-progress-v1';
@@ -20,8 +20,9 @@ const STEP_META = {
     upload: { title: 'Drop your export', next: 'Continue' },
     chats: { title: 'Review sorted chats', next: 'Confirm chats' },
     match: { title: 'Confirm character clusters', next: 'Continue to search' },
-    search: { title: 'Fill missing characters', next: 'Build import plan' },
-    import: { title: 'Complete import', next: 'Import chats' },
+    search: { title: 'Find or add characters', next: 'Build import plan' },
+    import: { title: 'Import chats', next: 'Import chats' },
+    profiles: { title: 'Optional profiles', next: 'Finish' },
 };
 
 /** @type {{sessionId: string|null, step: string, chats: any[], characters: any[], clusters: any[], planItems: any[], chatOverrides: Map<string, any>, matchOverrides: Map<string, any>, stats: any}} */
@@ -47,6 +48,8 @@ const state = {
     importedClusterIds: new Set(),
     importedCharacterFiles: new Map(),
     importTargets: new Map(),
+    exportProfileChoices: new Map(),
+    manualSearchClusters: new Set(),
     clientKey: null,
 };
 
@@ -367,6 +370,8 @@ function makeProgressSnapshot() {
         importedClusterIds: [...state.importedClusterIds],
         importedCharacterFiles: [...state.importedCharacterFiles.entries()],
         importTargets: [...state.importTargets.entries()],
+        exportProfileChoices: [...state.exportProfileChoices.entries()],
+        manualSearchClusters: [...state.manualSearchClusters],
     };
 }
 
@@ -469,6 +474,8 @@ async function recoverExpiredSession(error) {
     state.importedClusterIds.clear();
     state.importedCharacterFiles.clear();
     state.importTargets.clear();
+    state.exportProfileChoices.clear();
+    state.manualSearchClusters.clear();
     state.stats = null;
     state.openChatId = null;
     state.step = 'upload';
@@ -487,6 +494,7 @@ async function recoverExpiredSession(error) {
     renderSearchList();
     renderImportList();
     renderProfileList();
+    renderExportProfileList();
     updateSessionButtons();
     setStatus(
         document.getElementById('migasst_upload_status'),
@@ -529,19 +537,22 @@ function restoreSnapshot(snapshot, saved) {
     state.importedClusterIds = new Set(saved?.importedClusterIds || []);
     state.importedCharacterFiles = new Map(saved?.importedCharacterFiles || []);
     state.importTargets = new Map(saved?.importTargets || []);
+    state.exportProfileChoices = new Map(saved?.exportProfileChoices || []);
+    state.manualSearchClusters = new Set(saved?.manualSearchClusters || []);
     const savedStep = STEPS.includes(snapshot.step)
         ? snapshot.step
         : saved?.sessionId === snapshot.sessionId && STEPS.includes(saved.step)
             ? saved.step
             : 'upload';
-    state.step = snapshot.step === 'profiles'
-        ? (state.importCompleted ? 'search' : state.importPrepared ? 'import' : 'upload')
+    state.step = STEPS.includes(snapshot.step)
+        ? snapshot.step
         : savedStep;
     renderChatList();
     renderMatchList();
     renderSearchList();
     renderImportList();
     renderProfileList();
+    renderExportProfileList();
     const matchStats = document.getElementById('migasst_match_stats');
     if (matchStats && snapshot.matchSummary) {
         matchStats.textContent = `${snapshot.matchSummary.total} clusters · ${snapshot.matchSummary.matchedExport} export-matched · ${snapshot.matchSummary.needsSearch} need search`;
@@ -845,10 +856,15 @@ function goToStep(step) {
     }
     if (next) {
         next.disabled = step === 'upload' ? !state.sessionId : false;
-        const label = step === 'search' && state.importCompleted
-            ? 'Finish'
-            : step === 'import' && state.importCompleted
+        const label = step === 'profiles'
+            ? (state.profilesImported
                 ? 'Finish'
+                : state.profiles.some((profile) => profile.include && profile.type)
+                    || state.characters.some((character) => state.exportProfileChoices.has(character.key))
+                    ? 'Import selected profiles'
+                    : 'Skip & finish')
+            : step === 'import' && state.importCompleted
+                ? 'Continue to profiles'
                 : STEP_META[step]?.next || 'Continue';
         setNextLabel(label);
     }
@@ -900,11 +916,14 @@ async function performUpload(file) {
         state.importedClusterIds.clear();
         state.importedCharacterFiles.clear();
         state.importTargets.clear();
+        state.exportProfileChoices.clear();
+        state.manualSearchClusters.clear();
         const characterLabel = data.stats?.characterCount
             ? ` · ${data.stats.characterCount} export characters`
             : ' · no character data (you can add cards later)';
         setStatus(status, `Parsed ${data.stats?.chatCount ?? 0} chats · ${data.stats?.messageCount ?? 0} messages${characterLabel}.`);
         renderChatList();
+        renderExportProfileList();
         updateSessionButtons();
         void persistProgress();
         goToStep('chats');
@@ -1088,9 +1107,9 @@ function renderSearchList() {
             return false;
         }
         if (o?.action === 'manual' || o?.action === 'replace' || o?.action === 'keep') {
-            return false;
+            return state.manualSearchClusters.has(c.clusterId);
         }
-        return c.needsSearch || !c.match;
+        return c.needsSearch || !c.match || state.manualSearchClusters.has(c.clusterId);
     });
     if (!needing.length) {
         list.innerHTML = '<div class="migasst-status">No clusters need external search. Continue to import.</div>';
@@ -1139,6 +1158,20 @@ function renderSearchList() {
         </article>
     `;
     }).join('');
+}
+
+function setSearchSubstage(stage) {
+    const selected = stage === 'manual' ? 'manual' : 'auto';
+    document.querySelectorAll('#migasst_wizard [data-search-stage]').forEach((tab) => {
+        const active = tab.dataset.searchStage === selected;
+        tab.classList.toggle('is-active', active);
+        tab.setAttribute('aria-selected', String(active));
+    });
+    document.querySelectorAll('#migasst_wizard [data-search-substage]').forEach((panel) => {
+        const active = panel.dataset.searchSubstage === selected;
+        panel.classList.toggle('is-active', active);
+        panel.hidden = !active;
+    });
 }
 
 async function runClusterSearch(clusterId, mode) {
@@ -1259,15 +1292,20 @@ async function automaticallySearchExportCharacters() {
         return;
     }
     const button = document.getElementById('migasst_auto_search');
+    const status = document.getElementById('migasst_auto_search_status');
     if (button) {
         button.disabled = true;
     }
     try {
-        const needing = state.clusters.filter((cluster) => {
+        const candidates = state.clusters.filter((cluster) => {
             const override = state.matchOverrides.get(cluster.clusterId);
-            return (cluster.needsSearch || !cluster.match) && !['skip', 'manual', 'replace', 'keep'].includes(override?.action);
+            return !['skip', 'manual'].includes(override?.action);
         });
-        for (const cluster of needing) {
+        let selectedCount = 0;
+        let notFoundCount = 0;
+        for (let index = 0; index < candidates.length; index += 1) {
+            const cluster = candidates[index];
+            setStatus(status, `Searching character ${index + 1} of ${candidates.length}: ${cluster.match?.name || cluster.greetingPreview || 'Unknown character'}…`);
             let results;
             try {
                 results = await searchCharactersByGreeting(cluster.greeting || cluster.greetingPreview || '', {
@@ -1279,16 +1317,30 @@ async function automaticallySearchExportCharacters() {
                     throw error;
                 }
                 console.error(`[migration-assistant] search failed for ${cluster.clusterId}:`, error);
+                state.manualSearchClusters.add(cluster.clusterId);
+                notFoundCount += 1;
                 continue;
             }
             if (!results.length) {
+                state.manualSearchClusters.add(cluster.clusterId);
+                notFoundCount += 1;
                 continue;
             }
             const selected = await chooseSearchResult(cluster, results);
             if (!selected) {
+                state.manualSearchClusters.add(cluster.clusterId);
+                notFoundCount += 1;
                 continue;
             }
-            const imageUrl = await downloadCharacterImage(selected.imageUrl);
+            let imageUrl;
+            try {
+                imageUrl = await downloadCharacterImage(selected.imageUrl);
+            } catch (error) {
+                state.manualSearchClusters.add(cluster.clusterId);
+                notFoundCount += 1;
+                console.error(`[migration-assistant] could not import search result avatar for ${cluster.clusterId}:`, error);
+                continue;
+            }
             state.matchOverrides.set(cluster.clusterId, {
                 clusterId: cluster.clusterId,
                 action: 'replace',
@@ -1301,10 +1353,21 @@ async function automaticallySearchExportCharacters() {
                     imageUrl,
                 },
             });
+            state.manualSearchClusters.delete(cluster.clusterId);
+            selectedCount += 1;
             await persistProgress();
         }
         renderSearchList();
+        setStatus(status, `Automatic search finished. ${selectedCount} character(s) matched; ${notFoundCount} skipped, unmatched, or unavailable. Review those in Manual Import.`);
     } catch (error) {
+        for (const cluster of state.clusters) {
+            if (state.matchOverrides.get(cluster.clusterId)?.action !== 'skip') {
+                state.manualSearchClusters.add(cluster.clusterId);
+            }
+        }
+        renderSearchList();
+        setSearchSubstage('manual');
+        setStatus(status, error.message || 'Automatic character search failed.', true);
         toastr.error(error.message || 'Automatic character search failed.');
     } finally {
         if (button) {
@@ -1339,6 +1402,7 @@ async function saveManualCharacter(clusterId, row) {
             imageUrl,
         },
     });
+    state.manualSearchClusters.delete(clusterId);
     await persistProgress();
 }
 
@@ -1446,7 +1510,7 @@ async function runImport() {
         return;
     }
     if (state.importCompleted) {
-        goToStep('search');
+        goToStep('profiles');
         return;
     }
     const result = document.getElementById('migasst_import_result');
@@ -1509,8 +1573,7 @@ async function runImport() {
         }
         state.importCompleted = true;
         await persistProgress();
-        setStatus(document.getElementById('migasst_profile_status'), 'Chats imported. Add optional characters or personas here, or finish the migration.');
-        goToStep('search');
+        goToStep('profiles');
     } catch (error) {
         if (await recoverExpiredSession(error)) {
             return;
@@ -1747,6 +1810,35 @@ function renderProfileList() {
     `).join('');
 }
 
+function renderExportProfileList() {
+    const list = document.getElementById('migasst_export_profile_list');
+    if (!list) {
+        return;
+    }
+    if (!state.characters.length) {
+        list.innerHTML = '<div class="migasst-status">No character.json was included in this export. Optional profile import can be skipped.</div>';
+        return;
+    }
+    list.innerHTML = state.characters.map((character) => {
+        const selected = state.exportProfileChoices.get(character.key) || '';
+        return `
+            <article class="migasst-row" data-export-profile="${escapeHtml(character.key)}">
+                <div>
+                    <p class="migasst-row-title">${escapeHtml(character.name)}</p>
+                    <p class="migasst-row-preview">${escapeHtml(character.description || character.greetingPreview || '')}</p>
+                </div>
+                <label class="migasst-profile-type">Import as
+                    <select class="migasst-input" data-action="export-profile-type" aria-label="Import ${escapeHtml(character.name)} as">
+                        <option value="">Skip</option>
+                        <option value="character"${selected === 'character' ? ' selected' : ''}>Character</option>
+                        <option value="persona"${selected === 'persona' ? ' selected' : ''}>Persona</option>
+                    </select>
+                </label>
+            </article>
+        `;
+    }).join('');
+}
+
 function addProfileFiles(files) {
     return withLongTask(() => processProfileFiles(files));
 }
@@ -1781,6 +1873,7 @@ async function processProfileFiles(files) {
         }
     }
     renderProfileList();
+    renderExportProfileList();
     if (added) {
         state.profilesImported = false;
     }
@@ -1818,15 +1911,26 @@ async function importPersona(profile) {
 
 async function importProfiles() {
     const result = document.getElementById('migasst_profile_status');
-    const selected = state.profiles.filter((profile) => profile.include && profile.type);
-    if (!selected.length) {
+    const selectedFiles = state.profiles.filter((profile) => profile.include && profile.type);
+    const selectedExport = state.characters.filter((character) => state.exportProfileChoices.get(character.key));
+    if (!selectedFiles.length && !selectedExport.length) {
         finishProfiles('No optional profiles selected. Migration complete.');
         return;
     }
     setStatus(result, 'Importing selected profiles…');
     let imported = 0;
     const failures = [];
-    for (const profile of selected) {
+    const items = [
+        ...selectedExport.map((character) => ({
+            id: character.key,
+            type: state.exportProfileChoices.get(character.key),
+            card: normalizeCardData(character),
+            imageDataUrl: '',
+            include: true,
+        })),
+        ...selectedFiles,
+    ];
+    for (const profile of items) {
         try {
             if (!profile.card.name.trim()) {
                 throw new Error('Profile name is required.');
@@ -1839,6 +1943,9 @@ async function importProfiles() {
             }
             imported += 1;
             profile.include = false;
+            if (state.exportProfileChoices.has(profile.id)) {
+                state.exportProfileChoices.delete(profile.id);
+            }
             await persistProgress();
         } catch (error) {
             failures.push(`${profile.card.name}: ${error.message}`);
@@ -1847,8 +1954,12 @@ async function importProfiles() {
     if (failures.length) {
         state.profilesImported = false;
         renderProfileList();
+        renderExportProfileList();
         setStatus(result, `Imported ${imported} profile(s). Retry failed items: ${failures.join('; ')}`, true);
+        setNextLabel('Retry failed profiles');
     } else {
+        renderProfileList();
+        renderExportProfileList();
         finishProfiles(`Imported ${imported} profile(s).`);
     }
 }
@@ -1856,6 +1967,7 @@ async function importProfiles() {
 function finishProfiles(message, isError = false) {
     state.profilesImported = true;
     setStatus(document.getElementById('migasst_profile_status'), message, isError);
+    setNextLabel('Finish');
     void persistProgress();
 }
 
@@ -1904,6 +2016,8 @@ async function discardSession(askConfirmation = true) {
     state.importedClusterIds.clear();
     state.importedCharacterFiles.clear();
     state.importTargets.clear();
+    state.exportProfileChoices.clear();
+    state.manualSearchClusters.clear();
     state.chatOverrides.clear();
     state.matchOverrides.clear();
     state.clientKey = null;
@@ -1943,16 +2057,19 @@ async function performNext() {
             return;
         }
         if (state.step === 'search') {
-            if (state.importCompleted) {
-                closeWizard();
-            } else {
-                await confirmSearchAndPlan();
-            }
+            await confirmSearchAndPlan();
             return;
         }
         if (state.step === 'import') {
             await runImport();
             return;
+        }
+        if (state.step === 'profiles') {
+            if (state.profilesImported) {
+                closeWizard();
+            } else {
+                await importProfiles();
+            }
         }
     } catch (error) {
         if (await recoverExpiredSession(error)) {
@@ -1981,6 +2098,28 @@ function bindWizardEvents(root) {
     root.querySelector('#migasst_danger')?.addEventListener('click', discardSession);
     root.querySelector('#migasst_import_profiles')?.addEventListener('click', () => {
         void withLongTask(importProfiles);
+    });
+    root.querySelector('#migasst_profiles_skip')?.addEventListener('click', () => {
+        state.exportProfileChoices.clear();
+        finishProfiles('Optional profile imports skipped.');
+        closeWizard();
+    });
+    root.querySelectorAll('[data-search-stage]').forEach((tab) => {
+        tab.addEventListener('click', () => setSearchSubstage(tab.dataset.searchStage));
+    });
+    root.querySelector('#migasst_export_profile_list')?.addEventListener('change', (event) => {
+        const row = event.target.closest('[data-export-profile]');
+        if (!row) {
+            return;
+        }
+        const key = row.dataset.exportProfile;
+        if (event.target.value === 'persona' || event.target.value === 'character') {
+            state.exportProfileChoices.set(key, event.target.value);
+        } else {
+            state.exportProfileChoices.delete(key);
+        }
+        state.profilesImported = false;
+        void persistProgress();
     });
     root.querySelector('#migasst_profile_files')?.addEventListener('change', (event) => {
         const files = Array.from(event.target.files || []);
@@ -2131,6 +2270,7 @@ function bindWizardEvents(root) {
                     action: 'replace',
                     character,
                 });
+                state.manualSearchClusters.delete(clusterId);
                 toastr.success('Search result applied');
                 renderSearchList();
                 void persistProgress();
